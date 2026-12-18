@@ -42,11 +42,18 @@
 #include <X11/Xft/Xft.h>
 #include <X11/extensions/Xinerama.h>
 #include <X11/extensions/Xrender.h>
+#include <X11/extensions/shape.h>
+#include <X11/xpm.h>
 
 #include <fcntl.h>
 #include <sys/file.h>
 
 #include "config.h"
+
+/* VERSION 文件内容由 Makefile 在编译期烘焙进来 */
+#ifndef DMENU_VERSION
+#define DMENU_VERSION "unknown"
+#endif
 
 /* =============================================================================
  *  基础工具
@@ -458,7 +465,7 @@ drw_map(Drw *drw, Window win, int x, int y, unsigned int w, unsigned int h)
 {
     if (!drw) return;
     XCopyArea(drw->dpy, drw->drawable, win, drw->gc, x, y, w, h, x, y);
-    XSync(drw->dpy, False);
+    XFlush(drw->dpy);   /* 只下发请求，不等服务器往返 */
 }
 
 static unsigned int
@@ -540,10 +547,295 @@ static size_t input_scroll = 0;
 static char *clipboard_data = NULL;
 static size_t clipboard_len = 0;
 
+/* 内置宠物窗口：预绘制 XPM 帧 + 吸附到 dmenu 窗口 */
+static Window pet_win = None;
+static Pixmap *pet_pixmaps = NULL, *pet_masks = NULL;
+static int pet_nframes = 0, pet_frame = 0;
+static unsigned int pet_w = 0, pet_h = 0;
+static double pet_last_ms = 0, pet_last_tick_ms = 0;
+static int pet_pending = 0;   /* 窗口映射后再加载宠物，减少启动等待 */
+
 /* 前向声明 */
 static void match(void);
 static void drawmenu(void);
 static void cleanup(int code) __attribute__((noreturn));
+static double now_sec(void);
+
+/* =============================================================================
+ *  内置宠物窗口
+ *  加载预绘制的 XPM 帧（单个文件或 0.xpm / 1.xpm / ... 目录），创建一个
+ *  override-redirect 小窗口贴在 dmenu 窗口侧面，dmenu 移动/缩放时跟着走。
+ * ============================================================================= */
+static const char *
+pet_color_for_key(const char *key)
+{
+    if (!strcmp(key, "w") && cfg.pet_body)    return cfg.pet_body;
+    if (!strcmp(key, "#") && cfg.pet_outline) return cfg.pet_outline;
+    if (!strcmp(key, "p") && cfg.pet_accent)  return cfg.pet_accent;
+    return NULL;
+}
+
+/* 我们自己构造的 data 每行都是单独分配的 */
+static void
+pet_free_xpm_data(char **data)
+{
+    if (!data) return;
+    for (int i = 0; data[i]; i++) free(data[i]);
+    XpmFree(data);
+}
+
+/* 直接放大 XPM 的行/列，避免 XImage 缩放带来的格式问题 */
+static char **
+pet_scale_xpm_data(char **data, int scale)
+{
+    int w, h, nc, cpp;
+    if (sscanf(data[0], "%d %d %d %d", &w, &h, &nc, &cpp) != 4 || w <= 0 || h <= 0)
+        return NULL;
+
+    int nw = w * scale, nh = h * scale;
+    int nlines = 1 + nc + nh;
+    char **out = calloc((size_t)nlines + 1, sizeof(*out));
+    if (!out) return NULL;
+
+    out[0] = malloc(64);
+    snprintf(out[0], 64, "%d %d %d %d", nw, nh, nc, cpp);
+    for (int i = 1; i <= nc; i++) out[i] = strdup(data[i]);
+    for (int y = 0; y < nh; y++) {
+        const char *src = data[1 + nc + y / scale];
+        char *row = malloc((size_t)nw + 1);
+        if (!row) { pet_free_xpm_data(out); return NULL; }
+        for (int x = 0; x < nw; x++) row[x] = src[x / scale];
+        row[nw] = '\0';
+        out[1 + nc + y] = row;
+    }
+    return out;
+}
+
+static void
+pet_load_frames(const char *path)
+{
+    if (!path || !*path) return;
+
+    struct stat st;
+    int is_dir = (stat(path, &st) == 0 && S_ISDIR(st.st_mode));
+
+    char full[512];
+    for (int i = 0; i < (is_dir ? 256 : 1); i++) {
+        if (is_dir) snprintf(full, sizeof full, "%s/%d.xpm", path, i);
+        else        snprintf(full, sizeof full, "%s", path);
+
+        if (stat(full, &st) != 0) {
+            if (is_dir && i > 0) break;
+            continue;
+        }
+
+        char **data = NULL;
+        if (XpmReadFileToData(full, &data) != XpmSuccess || !data) {
+            fprintf(stderr, "pet: 无法加载 %s\n", full);
+            break;
+        }
+
+        /* 按 XPM 颜色键重新着色（w=身体, #=轮廓, p=点缀） */
+        char *repl_lines[8] = {0};
+        int nrepl = 0;
+        for (int line = 1; data[line]; line++) {
+            char key[64], val[128];
+            if (sscanf(data[line], "%63s c %127s", key, val) != 2) break;
+            const char *repl = pet_color_for_key(key);
+            if (!repl) continue;
+            char recolored[256];
+            snprintf(recolored, sizeof recolored, "%s c %s", key, repl);
+            /* data 的行指针指向 libXpm 的整块缓冲区，不能直接 free */
+            char *nl = strdup(recolored);
+            data[line] = nl;
+            if (nrepl < 8) repl_lines[nrepl++] = nl;
+        }
+
+        char **use = data;
+        if (cfg.pet_scale > 1) {
+            use = pet_scale_xpm_data(data, cfg.pet_scale);
+            XpmFree(data);
+            for (int j = 0; j < nrepl; j++) free(repl_lines[j]);
+            if (!use) { fprintf(stderr, "pet: 无法缩放 %s\n", full); break; }
+        }
+
+        Pixmap px = None, mask = None;
+        XpmAttributes attrs;
+        memset(&attrs, 0, sizeof attrs);
+        int rc = XpmCreatePixmapFromData(dpy, root, use, &px, &mask, &attrs);
+        if (use == data) {
+            XpmFree(data);
+            for (int j = 0; j < nrepl; j++) free(repl_lines[j]);
+        } else {
+            pet_free_xpm_data(use);
+        }
+        if (rc != XpmSuccess || px == None) {
+            fprintf(stderr, "pet: 无法解析 %s\n", full);
+            if (px != None) XFreePixmap(dpy, px);
+            break;
+        }
+
+        Pixmap *p = realloc(pet_pixmaps, (pet_nframes + 1) * sizeof(*p));
+        Pixmap *m = realloc(pet_masks,   (pet_nframes + 1) * sizeof(*m));
+        if (!p || !m) { perror("realloc"); exit(1); }
+        pet_pixmaps = p; pet_masks = m;
+        pet_pixmaps[pet_nframes] = px;
+        pet_masks[pet_nframes]   = mask;
+        pet_nframes++;
+
+        if (!is_dir) break;
+    }
+}
+
+static void
+pet_free_frames(void)
+{
+    for (int i = 0; i < pet_nframes; i++) {
+        if (pet_pixmaps[i] != None) XFreePixmap(dpy, pet_pixmaps[i]);
+        if (pet_masks[i] != None)   XFreePixmap(dpy, pet_masks[i]);
+    }
+    free(pet_pixmaps); free(pet_masks);
+    pet_pixmaps = NULL; pet_masks = NULL;
+    pet_nframes = 0; pet_frame = 0;
+}
+
+static void
+pet_set_frame(int idx)
+{
+    if (pet_win == None || pet_nframes <= 0) return;
+    idx = ((idx % pet_nframes) + pet_nframes) % pet_nframes;
+    pet_frame = idx;
+    XSetWindowBackgroundPixmap(dpy, pet_win, pet_pixmaps[idx]);
+    if (pet_masks[idx] != None)
+        XShapeCombineMask(dpy, pet_win, ShapeBounding, 0, 0,
+                          pet_masks[idx], ShapeSet);
+    XClearWindow(dpy, pet_win);
+}
+
+static void
+pet_snap(void)
+{
+    if (pet_win == None || win == None) return;
+
+    Window dw;
+    int wx, wy, px, py;
+    unsigned int ww, wh, bw, depth;
+    if (!XGetGeometry(dpy, win, &dw, &wx, &wy, &ww, &wh, &bw, &depth)) return;
+    XTranslateCoordinates(dpy, win, root, 0, 0, &px, &py, &dw);
+
+    int nx = px, ny = py;
+    switch (cfg.pet_side) {
+    case PET_LEFT:
+        nx = px - (int)pet_w - cfg.pet_gap;
+        ny = py + ((int)wh - (int)pet_h) / 2;
+        break;
+    case PET_TOP:
+        nx = px + ((int)ww - (int)pet_w) / 2;
+        ny = py - (int)pet_h - cfg.pet_gap;
+        break;
+    case PET_BOTTOM:
+        nx = px + ((int)ww - (int)pet_w) / 2;
+        ny = py + (int)wh + cfg.pet_gap;
+        break;
+    case PET_RIGHT:
+    default:
+        nx = px + (int)ww + cfg.pet_gap;
+        ny = py + ((int)wh - (int)pet_h) / 2;
+        break;
+    }
+    if (cfg.pet_bob > 0)
+        ny += (int)(sin(now_sec() * 3.0) * cfg.pet_bob);
+    if (nx < 0) nx = 0;
+    if (ny < 0) ny = 0;
+    if (nx + (int)pet_w > DisplayWidth(dpy, screen))
+        nx = DisplayWidth(dpy, screen) - (int)pet_w;
+    if (ny + (int)pet_h > DisplayHeight(dpy, screen))
+        ny = DisplayHeight(dpy, screen) - (int)pet_h;
+    if (nx < 0) nx = 0;
+    if (ny < 0) ny = 0;
+
+    XMoveWindow(dpy, pet_win, nx, ny);
+    XRaiseWindow(dpy, pet_win);
+    XRaiseWindow(dpy, win);
+}
+
+static void
+pet_init(void)
+{
+    pet_nframes = 0;
+    if (!cfg.pet_enabled || embed) return;
+
+    pet_load_frames(cfg.pet_asset);
+    if (pet_nframes <= 0) {
+        fprintf(stderr, "pet: 没有可用的 XPM 帧（%s）\n",
+                cfg.pet_asset ? cfg.pet_asset : "(null)");
+        return;
+    }
+
+    Window dw; int rx, ry; unsigned int bw, depth;
+    if (!XGetGeometry(dpy, pet_pixmaps[0], &dw, &rx, &ry,
+                      &pet_w, &pet_h, &bw, &depth)) {
+        pet_free_frames();
+        return;
+    }
+
+    XSetWindowAttributes swa;
+    swa.override_redirect = True;
+    swa.background_pixmap  = pet_pixmaps[0];
+    swa.border_pixel = 0;
+    pet_win = XCreateWindow(dpy, root, 0, 0, pet_w, pet_h, 0,
+                            DefaultDepth(dpy, screen), CopyFromParent,
+                            CopyFromParent,
+                            CWOverrideRedirect | CWBackPixmap | CWBorderPixel,
+                            &swa);
+    XSetWindowBackgroundPixmap(dpy, pet_win, pet_pixmaps[0]);
+    if (pet_masks[0] != None)
+        XShapeCombineMask(dpy, pet_win, ShapeBounding, 0, 0,
+                          pet_masks[0], ShapeSet);
+    XMapRaised(dpy, pet_win);
+
+    pet_frame = 0;
+    pet_last_ms = now_sec() * 1000.0;
+    pet_last_tick_ms = pet_last_ms;
+    pet_snap();
+}
+
+static void
+pet_destroy(void)
+{
+    if (pet_win != None) {
+        XDestroyWindow(dpy, pet_win);
+        pet_win = None;
+    }
+    pet_free_frames();
+}
+
+static int
+pet_next_timeout_us(void)
+{
+    if (pet_win == None || (pet_nframes < 2 && cfg.pet_bob <= 0)) return -1;
+    double remain = 50.0 - (now_sec() * 1000.0 - pet_last_tick_ms);
+    if (remain < 0) remain = 0;
+    return (int)(remain * 1000);
+}
+
+static void
+pet_tick(void)
+{
+    if (pet_win == None) return;
+    double now = now_sec() * 1000.0;
+    if (now - pet_last_tick_ms < 50.0) return;
+    pet_last_tick_ms = now;
+
+    if (pet_nframes > 1 && cfg.pet_frame_ms > 0 &&
+        now - pet_last_ms >= cfg.pet_frame_ms) {
+        int steps = (int)((now - pet_last_ms) / cfg.pet_frame_ms);
+        if (steps > pet_nframes) steps = pet_nframes;
+        pet_last_ms += steps * cfg.pet_frame_ms;
+        pet_set_frame(pet_frame + steps);
+    }
+    if (cfg.pet_bob > 0) pet_snap();
+}
 
 /* =============================================================================
  *  动画引擎（Material Design 3 规范 + 方向性滑入 / 滑出）
@@ -874,6 +1166,7 @@ static void
 cleanup(int code)
 {
     if (win && cfg.animation) anim_run_exit_blocking();
+    pet_destroy();
 
     XUngrabKeyboard(dpy, CurrentTime);
     for (int i = 0; i < SchemeLast; i++) if (scheme[i]) free(scheme[i]);
@@ -1772,6 +2065,10 @@ reapply_config(void)
     }
     if (drw) drw_resize(drw, mw, mh);
 
+    /* 配置热重载后按新设置重建宠物窗口 */
+    pet_destroy();
+    pet_init();
+
     match();
     calcoffsets();
     drawmenu();
@@ -1787,6 +2084,10 @@ run(void)
     int xfd = ConnectionNumber(dpy);
 
     while (1) {
+        if (pet_pending) {
+            pet_pending = 0;
+            pet_init();
+        }
         while (XPending(dpy)) {
             XNextEvent(dpy, &ev);
             if (XFilterEvent(&ev, win)) continue;
@@ -1794,6 +2095,10 @@ run(void)
             case DestroyNotify:
                 if (ev.xdestroywindow.window != win) break;
                 cleanup(1);
+            case ConfigureNotify:
+                /* dmenu 窗口被移动/缩放时宠物继续贴在边上 */
+                if (ev.xconfigure.window == win) pet_snap();
+                break;
             case Expose:
                 if (ev.xexpose.count == 0) {
                     if (anim.active) {
@@ -1891,10 +2196,15 @@ run(void)
             }
         }
 
+        pet_tick();
+
         int anim_us = anim_next_timeout_us();
+        int pet_us  = pet_next_timeout_us();
         int timeout_us = 250000;   /* 250ms：配置文件热重载轮询 */
         if (anim.active && (anim_us < 0 || anim_us < timeout_us))
             timeout_us = anim_us;
+        if (pet_us >= 0 && pet_us < timeout_us)
+            timeout_us = pet_us;
         if (timeout_us < 0) timeout_us = 0;
 
         fd_set fds;
@@ -1943,7 +2253,7 @@ setup(void)
     swa.background_pixel  = scheme[SchemeNorm][ColBg].pixel;
     swa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask |
                      VisibilityChangeMask | ButtonPressMask | ButtonReleaseMask |
-                     ButtonMotionMask | FocusChangeMask;
+                     ButtonMotionMask | FocusChangeMask | StructureNotifyMask;
     win = XCreateWindow(dpy, root, x, y, mw, mh, 0,
                         CopyFromParent, CopyFromParent, CopyFromParent,
                         CWOverrideRedirect | CWBackPixel | CWEventMask, &swa);
@@ -1965,6 +2275,9 @@ setup(void)
 
     XMapRaised(dpy, win);
     if (xic) XSetICFocus(xic);
+
+    /* 宠物素材延后到主窗口进入事件循环后加载，减少启动等待 */
+    pet_pending = 1;
 
     if (embed) {
         XReparentWindow(dpy, win, parentwin, x, y);
@@ -2019,7 +2332,9 @@ usage(void)
         "  -nb/-nf       普通背景/前景色\n"
         "  -sb/-sf       选中背景/前景色\n"
         "  -w <窗口>     嵌入到指定窗口\n"
-        "  -v            版本\n");
+        "  -cfg/--config <文件>  使用指定 Lua 配置文件（本地调试）\n"
+        "  -v/--version  版本\n"
+        "  -h/--help     帮助\n");
     exit(0);
 }
 
@@ -2037,11 +2352,24 @@ main(int argc, char *argv[])
     if (xdg && *xdg) snprintf(cfgpath, sizeof cfgpath, "%s/dmenu/config.lua", xdg);
     else if (home && *home)
         snprintf(cfgpath, sizeof cfgpath, "%s/.config/dmenu/config.lua", home);
-    cfg.path = strdup(cfgpath);
+    const char *cli_cfgpath = NULL;
+    int fast = 0;
 
+    /* 第一遍：先处理不依赖配置的选项 */
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "-v")) { puts("dmenux-6.2"); return 0; }
+        if (!strcmp(argv[i], "-v") || !strcmp(argv[i], "--version")) {
+            printf("dmenux-%s\n", DMENU_VERSION);
+            return 0;
+        }
+        if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) usage();
+        if (!strcmp(argv[i], "-cfg") || !strcmp(argv[i], "--config")) {
+            if (++i == argc) usage();
+            cli_cfgpath = argv[i];
+        }
     }
+
+    if (cli_cfgpath) snprintf(cfgpath, sizeof cfgpath, "%s", cli_cfgpath);
+    cfg.path = strdup(cfgpath);
 
     struct stat st;
     if (stat(cfgpath, &st) == 0) {
@@ -2050,8 +2378,9 @@ main(int argc, char *argv[])
         if (cfg.mtime == 0) cfg.mtime = st.st_mtime;
     }
 
-    int fast = 0;
+    /* 第二遍：其余选项覆盖配置 */
     for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-cfg") || !strcmp(argv[i], "--config")) { i++; continue; }
         if      (!strcmp(argv[i], "-b"))  cli_topbar = 0;
         else if (!strcmp(argv[i], "-c"))  cli_centered = 1;
         else if (!strcmp(argv[i], "-f"))  fast = 1;

@@ -101,6 +101,28 @@ return {
     },
 
     -- ============================================================
+    -- Built-in ghost pet
+    -- Pre-drawn XPM frames are loaded into a small override-redirect window
+    -- that snaps to the side of the dmenu window and follows it when moved.
+    -- asset: a single .xpm file or a directory of 0.xpm, 1.xpm, ... frames.
+    -- side: left | right | top | bottom; gap: pixels between windows.
+    -- frame_ms: animation frame interval.
+    -- ============================================================
+    pet = {
+        enabled  = true,
+        asset    = "assets/ghost-pet",
+        side     = "right",
+        gap      = 0,
+        scale    = 2,          -- nearest-neighbor scaling
+        bob      = 4,          -- vertical float amplitude in pixels (0 = off)
+        frame_ms = 300,
+        -- XPM color keys: w = body, # = outline, p = accent
+        body     = "#0ac1d5",
+        outline  = "#273790",
+        accent   = "#bd93f9",
+    },
+
+    -- ============================================================
     -- Animation  (Material Design 3 style)
     -- enter_from / exit_to: auto|center|top|bottom|left|right|
     --                        top-left|top-right|bottom-left|bottom-right

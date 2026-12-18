@@ -45,6 +45,13 @@ typedef enum {
     CURSOR_UNDERSCORE,
 } CursorStyle;
 
+typedef enum {
+    PET_LEFT = 0,
+    PET_RIGHT,
+    PET_TOP,
+    PET_BOTTOM,
+} PetSide;
+
 /* --------------------------------------------------------------------------
  *  动画缓动曲线（Material Design 3）
  * -------------------------------------------------------------------------- */
@@ -137,6 +144,18 @@ typedef struct {
     EasingCurve enter_easing;
     EasingCurve exit_easing;
 
+    /* 内置宠物：加载预绘制的 XPM 帧，窗口贴在 dmenu 旁边 */
+    bool    pet_enabled;
+    char   *pet_asset;     /* XPM 文件或帧目录（0.xpm, 1.xpm, ...） */
+    char   *pet_body;      /* XPM 键 w 的颜色 */
+    char   *pet_outline;   /* XPM 键 # 的颜色 */
+    char   *pet_accent;    /* XPM 键 p 的颜色 */
+    int     pet_scale;     /* 整数倍最近邻缩放 */
+    int     pet_bob;       /* 上下漂浮幅度（像素，0 = 关闭） */
+    PetSide pet_side;
+    int     pet_gap;
+    int     pet_frame_ms;
+
     /* 源文件 */
     char  *path;
     time_t mtime;
@@ -217,18 +236,29 @@ config_defaults(Config *c)
 
     /* 动画默认值：Material 3 风格 */
     c->animation        = false;
-    c->enter_ms         = 300;
-    c->exit_ms          = 200;
+    c->enter_ms         = 120;
+    c->exit_ms          = 100;
     c->enter_from       = DIR_AUTO;
     c->exit_to          = DIR_AUTO;
-    c->enter_distance   = 40;
-    c->exit_distance    = 40;
-    c->enter_scale      = 0.92;
-    c->exit_scale       = 0.92;
-    c->opacity_min      = 0.0;
-    c->hold_ms          = 40;
+    c->enter_distance   = 16;
+    c->exit_distance    = 24;
+    c->enter_scale      = 0.98;
+    c->exit_scale       = 0.98;
+    c->opacity_min      = 0.35;
+    c->hold_ms          = 0;
     c->enter_easing     = EASE_EMPHASIZED_DECELERATE;
     c->exit_easing      = EASE_EMPHASIZED_ACCELERATE;
+
+    c->pet_enabled  = false;
+    c->pet_asset    = xstrdup_("assets/ghost-pet");
+    c->pet_body     = xstrdup_("#f8f8f2");
+    c->pet_outline  = xstrdup_("#282a36");
+    c->pet_accent   = xstrdup_("#bd93f9");
+    c->pet_scale    = 1;
+    c->pet_bob      = 4;
+    c->pet_side     = PET_RIGHT;
+    c->pet_gap      = 0;
+    c->pet_frame_ms = 300;
 
     c->path  = NULL;
     c->mtime = 0;
@@ -250,6 +280,10 @@ config_free(Config *c)
     free(c->prompt_text);
     free(c->placeholder_text);
     free(c->cursor_color);
+    free(c->pet_asset);
+    free(c->pet_body);
+    free(c->pet_outline);
+    free(c->pet_accent);
     free(c->path);
     memset(c, 0, sizeof(*c));
 }
@@ -573,6 +607,37 @@ parse_cursor(lua_State *L, Config *c)
 }
 
 static void
+parse_pet(lua_State *L, Config *c)
+{
+    lua_getfield(L, -1, "pet");
+    if (lua_istable(L, -1)) {
+        c->pet_enabled = get_bool_(L, -1, "enabled", c->pet_enabled);
+        char *asset = get_str_alloc_(L, -1, "asset");
+        if (asset) { replace_str_(&c->pet_asset, asset); free(asset); }
+        char *body = get_str_alloc_(L, -1, "body");
+        if (body) { replace_str_(&c->pet_body, body); free(body); }
+        char *outline = get_str_alloc_(L, -1, "outline");
+        if (outline) { replace_str_(&c->pet_outline, outline); free(outline); }
+        char *accent = get_str_alloc_(L, -1, "accent");
+        if (accent) { replace_str_(&c->pet_accent, accent); free(accent); }
+        c->pet_scale = get_int_(L, -1, "scale", c->pet_scale);
+        if (c->pet_scale < 1) c->pet_scale = 1;
+        c->pet_bob = get_int_(L, -1, "bob", c->pet_bob);
+        char *side = get_str_alloc_(L, -1, "side");
+        if (side) {
+            if      (!strcasecmp(side, "left"))   c->pet_side = PET_LEFT;
+            else if (!strcasecmp(side, "top"))    c->pet_side = PET_TOP;
+            else if (!strcasecmp(side, "bottom")) c->pet_side = PET_BOTTOM;
+            else                                  c->pet_side = PET_RIGHT;
+            free(side);
+        }
+        c->pet_gap      = get_int_(L, -1, "gap", c->pet_gap);
+        c->pet_frame_ms = get_int_(L, -1, "frame_ms", c->pet_frame_ms);
+    }
+    lua_pop(L, 1);
+}
+
+static void
 parse_animation(lua_State *L, Config *c)
 {
     lua_getfield(L, -1, "animation");
@@ -612,6 +677,7 @@ parse_config(lua_State *L, Config *c)
     parse_colors   (L, c);
     parse_prompt   (L, c);
     parse_cursor   (L, c);
+    parse_pet      (L, c);
     parse_animation(L, c);
 }
 
