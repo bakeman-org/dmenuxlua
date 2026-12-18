@@ -1,54 +1,121 @@
 -- ~/.config/dmenu/config.lua
--- All fields are optional; unset fields fall back to defaults in config.h.
--- The file MUST return a single table.
-
 return {
     -- ============================================================
-    -- Theme preset (dracula | gruvbox | nord | solarized | tokyonight)
-    -- Applied first; individual `colors.*` below override it.
+    -- Theme presets (all defined in this file — nothing hard-coded in C)
+    -- Pick one with `theme = "<name>"` below.
+    -- Any fields you set in `colors.*` override the theme.
     -- ============================================================
-    theme = "dracula",
+    themes = {
+        dracula = {
+            background                  = "#282a36",
+            foreground                  = "#f8f8f2",
+            input                       = "#f8f8f2",
+            input_background            = "#00000000",
+            prompt                      = "#bd93f9",
+            prompt_background           = "#00000000",
+            placeholder                 = "#6272a4",
+            selection                   = "#ffffff",
+            selection_background        = "#bd93f9",
+            alternate_result            = "#c0caf5",
+            alternate_result_background = "#00000000",
+            border                      = "#bd93f9",
+            outline                     = "#080800",
+            out                         = "#50fa7b",
+        },
+        gruvbox = {
+            background                  = "#282828",
+            foreground                  = "#ebdbb2",
+            input                       = "#ebdbb2",
+            input_background            = "#00000000",
+            prompt                      = "#fabd2f",
+            prompt_background           = "#00000000",
+            placeholder                 = "#928374",
+            selection                   = "#ebdbb2",
+            selection_background        = "#98971a",
+            alternate_result            = "#d5c4a1",
+            alternate_result_background = "#00000000",
+            border                      = "#98971a",
+            outline                     = "#3c3836",
+            out                         = "#8ec07c",
+        },
+        nord = {
+            background                  = "#2e3440",
+            foreground                  = "#d8dee9",
+            input                       = "#d8dee9",
+            input_background            = "#00000000",
+            prompt                      = "#81a1c1",
+            prompt_background           = "#00000000",
+            placeholder                 = "#4c566a",
+            selection                   = "#2e3440",
+            selection_background        = "#88c0d0",
+            alternate_result            = "#e5e9f0",
+            alternate_result_background = "#00000000",
+            border                      = "#88c0d0",
+            outline                     = "#3b4252",
+            out                         = "#a3be8c",
+        },
+        solarized = {
+            background                  = "#002b36",
+            foreground                  = "#839496",
+            input                       = "#839496",
+            input_background            = "#00000000",
+            prompt                      = "#b58900",
+            prompt_background           = "#00000000",
+            placeholder                 = "#586e75",
+            selection                   = "#002b36",
+            selection_background        = "#839496",
+            alternate_result            = "#93a1a1",
+            alternate_result_background = "#00000000",
+            border                      = "#268bd2",
+            outline                     = "#073642",
+            out                         = "#859900",
+        },
+        tokyonight = {
+            background                  = "#1a1b26",
+            foreground                  = "#c0caf5",
+            input                       = "#c0caf5",
+            input_background            = "#00000000",
+            prompt                      = "#bb9af7",
+            prompt_background           = "#00000000",
+            placeholder                 = "#565f89",
+            selection                   = "#1a1b26",
+            selection_background        = "#7aa2f7",
+            alternate_result            = "#9aa5ce",
+            alternate_result_background = "#00000000",
+            border                      = "#7aa2f7",
+            outline                     = "#1f2335",
+            out                         = "#9ece6a",
+        },
+    },
+
+    -- Pick one of the themes above
+    theme = "gruvbox",
 
     -- ============================================================
-    -- Behavior
+    -- Behavior / Font / Window / Layout / Prompt / Cursor — unchanged
     -- ============================================================
     behavior = {
         multi_instance     = false,
         print_index        = false,
-        matching_algorithm = "fuzzy",   -- "normal" | "prefix" | "fuzzy"
+        matching_algorithm = "fuzzy",
     },
 
-    -- ============================================================
-    -- Font
-    -- ============================================================
     font = {
         family = "JetBrainsMono Nerd Font",
         size   = 15,
-        fallbacks = {
-            "Noto Color Emoji",
-            "Symbols Nerd Font",
-        },
+        fallbacks = { "Noto Color Emoji", "Symbols Nerd Font" },
     },
 
-    -- ============================================================
-    -- Window geometry
-    -- width/height can be a number (px) or a string with '%'.
-    -- margin can be a number or a {top,bottom,left,right} table.
-    -- ============================================================
     window = {
         width     = "50%",
-        height    = 0,        -- 0 = auto
+        height    = 0,
         min_width = 480,
-        anchor    = "bottom", -- top-left|top|top-right|right|center|
-        -- bottom-right|bottom|bottom-left|left
+        anchor    = "center",
         margin    = { top = 80, bottom = 80, left = 0, right = 0 },
     },
 
-    -- ============================================================
-    -- Layout
-    -- ============================================================
     layout = {
-        padding = { top = 12, bottom = 12, left = 14, right = 14 },
+        padding        = { top = 12, bottom = 12, left = 14, right = 14 },
         border_width   = 2,
         outline_width  = 1,
         corner_radius  = 10,
@@ -57,95 +124,49 @@ return {
     },
 
     -- ============================================================
-    -- Colors  (overrides theme preset)
+    -- Colors — OVERRIDES the theme above on a per-field basis
+    -- (Anything you leave unset keeps the theme's value.)
     -- ============================================================
     colors = {
-        background                  = "#282a36",
-        foreground                  = "#f8f8f2",
-
-            input                       = "#f8f8f2",
-            input_background            = "#00000000",
-
-            prompt                      = "#bd93f9",
-            prompt_background           = "#00000000",
-
-            placeholder                 = "#6272a4",
-
-            selection                   = "#ffffff",
-            selection_background        = "#bd93f9",
-
-            alternate_result            = "#c0caf5",
-            alternate_result_background = "#1e1f29",
-
-            border                      = "#bd93f9",
-            outline                     = "#080800",
-
-            out                         = "#50fa7b",
+        alternate_result_background = "#1e1f29",
     },
 
-    -- ============================================================
-    -- Prompt
-    -- ============================================================
     prompt = {
         text        = "❯ ",
         placeholder = "Type to search…",
     },
 
-    -- ============================================================
-    -- Cursor
-    -- ============================================================
     cursor = {
-        style     = "bar",       -- "bar" | "block" | "underscore"
+        style     = "bar",
         thickness = 2,
         color     = "#f8f8f2",
     },
 
-    -- ============================================================
-    -- Built-in ghost pet
-    -- Pre-drawn XPM frames are loaded into a small override-redirect window
-    -- that snaps to the side of the dmenu window and follows it when moved.
-    -- asset: a single .xpm file or a directory of 0.xpm, 1.xpm, ... frames.
-    -- side: left | right | top | bottom; gap: pixels between windows.
-    -- frame_ms: animation frame interval.
-    -- ============================================================
     pet = {
         enabled  = true,
-        asset    = "assets/ghost-pet",
-        side     = "right",
+        asset    = "/home/bakeman/code/dmenuxlua/assets/ghost-pet",
+        side     = "left",
         gap      = 0,
-        scale    = 2,          -- nearest-neighbor scaling
-        bob      = 4,          -- vertical float amplitude in pixels (0 = off)
+        scale    = 10,
+        bob      = 10,
         frame_ms = 300,
-        -- XPM color keys: w = body, # = outline, p = accent
         body     = "#0ac1d5",
         outline  = "#273790",
         accent   = "#bd93f9",
     },
 
-    -- ============================================================
-    -- Animation  (Material Design 3 style)
-    -- enter_from / exit_to: auto|center|top|bottom|left|right|
-    --                        top-left|top-right|bottom-left|bottom-right
-    -- easings: standard | emphasized-decelerate | emphasized-accelerate |
-    --          decelerate | accelerate | linear
-    -- ============================================================
     animation = {
         enabled        = true,
         enter_ms       = 280,
         exit_ms        = 180,
-
-        enter_from     = "auto",       -- derived from window.anchor
+        enter_from     = "auto",
         exit_to        = "auto",
-
         enter_distance = 40,
         exit_distance  = 40,
-
-        enter_scale    = 0.92,         -- 1.0 = no scale
+        enter_scale    = 0.92,
         exit_scale     = 0.92,
-
-        opacity_min    = 0.0,          -- minimum opacity during animation
-        hold_ms        = 40,           -- pause on end frame before exit
-
+        opacity_min    = 0.0,
+        hold_ms        = 40,
         enter_easing   = "emphasized-decelerate",
         exit_easing    = "emphasized-accelerate",
     },

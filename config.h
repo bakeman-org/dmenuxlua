@@ -338,65 +338,8 @@ config_direction_parse(const char *s)
 }
 
 /* ==========================================================================
- *  主题预设
- * ========================================================================== */
-static void
-apply_theme(Config *c, const char *name)
-{
-    if (!name) return;
-#define SET(f, v) replace_str_(&c->f, v)
-
-    if (!strcasecmp(name, "dracula")) {
-        SET(col_bg,"#282a36"); SET(col_fg,"#f8f8f2");
-        SET(col_input,"#f8f8f2"); SET(col_input_bg,"#00000000");
-        SET(col_prompt,"#bd93f9"); SET(col_prompt_bg,"#00000000");
-        SET(col_placeholder,"#6272a4");
-        SET(col_selection,"#ffffff"); SET(col_selection_bg,"#bd93f9");
-        SET(col_result_alt,"#c0caf5"); SET(col_result_alt_bg,"#00000000");
-        SET(col_border,"#bd93f9"); SET(col_outline,"#080800");
-        SET(col_out,"#50fa7b");
-    } else if (!strcasecmp(name, "gruvbox")) {
-        SET(col_bg,"#282828"); SET(col_fg,"#ebdbb2");
-        SET(col_input,"#ebdbb2"); SET(col_input_bg,"#00000000");
-        SET(col_prompt,"#fabd2f"); SET(col_prompt_bg,"#00000000");
-        SET(col_placeholder,"#928374");
-        SET(col_selection,"#ebdbb2"); SET(col_selection_bg,"#98971a");
-        SET(col_result_alt,"#d5c4a1"); SET(col_result_alt_bg,"#00000000");
-        SET(col_border,"#98971a"); SET(col_outline,"#3c3836");
-        SET(col_out,"#8ec07c");
-    } else if (!strcasecmp(name, "nord")) {
-        SET(col_bg,"#2e3440"); SET(col_fg,"#d8dee9");
-        SET(col_input,"#d8dee9"); SET(col_input_bg,"#00000000");
-        SET(col_prompt,"#81a1c1"); SET(col_prompt_bg,"#00000000");
-        SET(col_placeholder,"#4c566a");
-        SET(col_selection,"#2e3440"); SET(col_selection_bg,"#88c0d0");
-        SET(col_result_alt,"#e5e9f0"); SET(col_result_alt_bg,"#00000000");
-        SET(col_border,"#88c0d0"); SET(col_outline,"#3b4252");
-        SET(col_out,"#a3be8c");
-    } else if (!strcasecmp(name, "solarized")) {
-        SET(col_bg,"#002b36"); SET(col_fg,"#839496");
-        SET(col_input,"#839496"); SET(col_input_bg,"#00000000");
-        SET(col_prompt,"#b58900"); SET(col_prompt_bg,"#00000000");
-        SET(col_placeholder,"#586e75");
-        SET(col_selection,"#002b36"); SET(col_selection_bg,"#839496");
-        SET(col_result_alt,"#93a1a1"); SET(col_result_alt_bg,"#00000000");
-        SET(col_border,"#268bd2"); SET(col_outline,"#073642");
-        SET(col_out,"#859900");
-    } else if (!strcasecmp(name, "tokyonight")) {
-        SET(col_bg,"#1a1b26"); SET(col_fg,"#c0caf5");
-        SET(col_input,"#c0caf5"); SET(col_input_bg,"#00000000");
-        SET(col_prompt,"#bb9af7"); SET(col_prompt_bg,"#00000000");
-        SET(col_placeholder,"#565f89");
-        SET(col_selection,"#1a1b26"); SET(col_selection_bg,"#7aa2f7");
-        SET(col_result_alt,"#9aa5ce"); SET(col_result_alt_bg,"#00000000");
-        SET(col_border,"#7aa2f7"); SET(col_outline,"#1f2335");
-        SET(col_out,"#9ece6a");
-    }
-#undef SET
-}
-
-/* ==========================================================================
  *  Lua 字段读取辅助
+ *  NOTE: get_color_ 必须定义在 parse_theme 之前，因为 parse_theme 会调用它。
  * ========================================================================== */
 static int
 get_bool_(lua_State *L, int idx, const char *k, int def)
@@ -470,6 +413,57 @@ get_box_(lua_State *L, int idx, const char *k,
         *right  = get_int_(L, -1, "right",  *right);
     }
     lua_pop(L, 1);
+}
+
+/* ==========================================================================
+ *  主题：从 Lua 配置中读取 themes 表
+ *
+ *  配置文件里这样写：
+ *      return {
+ *          themes = {
+ *              dracula = { background = "#282a36", foreground = "#f8f8f2", ... },
+ *              gruvbox = { ... },
+ *          },
+ *          theme  = "dracula",
+ *          colors = { background = "#ff0000" },   -- 可选覆盖
+ *      }
+ *
+ *  字段名与 colors 一节完全一致（background、foreground、input、...）。
+ *  必须在 parse_colors 之前调用，这样 colors 表中的逐项覆盖才能生效。
+ * ========================================================================== */
+static void
+parse_theme(lua_State *L, Config *c)
+{
+    lua_getfield(L, -1, "theme");
+    if (!lua_isstring(L, -1)) {
+        lua_pop(L, 1);
+        return;
+    }
+    const char *name = lua_tostring(L, -1);
+
+    lua_getfield(L, -2, "themes");
+    if (lua_istable(L, -1)) {
+        lua_getfield(L, -1, name);
+        if (lua_istable(L, -1)) {
+            get_color_(L, -1, "background",                  &c->col_bg);
+            get_color_(L, -1, "foreground",                  &c->col_fg);
+            get_color_(L, -1, "input",                       &c->col_input);
+            get_color_(L, -1, "input_background",            &c->col_input_bg);
+            get_color_(L, -1, "prompt",                      &c->col_prompt);
+            get_color_(L, -1, "prompt_background",           &c->col_prompt_bg);
+            get_color_(L, -1, "placeholder",                 &c->col_placeholder);
+            get_color_(L, -1, "selection",                   &c->col_selection);
+            get_color_(L, -1, "selection_background",        &c->col_selection_bg);
+            get_color_(L, -1, "alternate_result",            &c->col_result_alt);
+            get_color_(L, -1, "alternate_result_background", &c->col_result_alt_bg);
+            get_color_(L, -1, "border",                      &c->col_border);
+            get_color_(L, -1, "outline",                     &c->col_outline);
+            get_color_(L, -1, "out",                         &c->col_out);
+        }
+        lua_pop(L, 1);   /* themes[name] */
+    }
+    lua_pop(L, 1);       /* themes */
+    lua_pop(L, 1);       /* theme string */
 }
 
 /* ==========================================================================
@@ -663,17 +657,21 @@ parse_animation(lua_State *L, Config *c)
     lua_pop(L, 1);
 }
 
+/* ==========================================================================
+ *  组合解析入口
+ *
+ *  顺序很重要：
+ *    1. parse_theme 必须在 parse_colors 之前，让 colors.* 能覆盖主题字段
+ *    2. 其他字段彼此独立，顺序无所谓
+ * ========================================================================== */
 static void
 parse_config(lua_State *L, Config *c)
 {
-    lua_getfield(L, -1, "theme");
-    if (lua_isstring(L, -1)) apply_theme(c, lua_tostring(L, -1));
-    lua_pop(L, 1);
-
     parse_behavior (L, c);
     parse_font     (L, c);
     parse_window   (L, c);
     parse_layout   (L, c);
+    parse_theme    (L, c);   /* ← 必须先于 parse_colors */
     parse_colors   (L, c);
     parse_prompt   (L, c);
     parse_cursor   (L, c);
@@ -681,6 +679,7 @@ parse_config(lua_State *L, Config *c)
     parse_animation(L, c);
 }
 
+/* 填充仍为 NULL 的字段，让后续绘图代码不必判空 */
 static void
 finalize_config(Config *c)
 {
@@ -698,37 +697,26 @@ finalize_config(Config *c)
 static int
 config_load(Config *c, const char *path)
 {
-    if (!path) return -1;
-
     lua_State *L = luaL_newstate();
-    if (!L) { fprintf(stderr, "config: 无法创建 Lua 状态\n"); return -1; }
+    if (!L) return 0;
     luaL_openlibs(L);
 
     if (luaL_dofile(L, path) != LUA_OK) {
-        fprintf(stderr, "config: %s: %s\n", path, lua_tostring(L, -1));
+        fprintf(stderr, "config: %s\n", lua_tostring(L, -1));
         lua_close(L);
-        return -1;
+        return 0;
     }
     if (!lua_istable(L, -1)) {
-        fprintf(stderr, "config: %s 必须返回一个表\n", path);
+        fprintf(stderr, "config: %s 必须返回一个 table\n", path);
         lua_close(L);
-        return -1;
+        return 0;
     }
 
-    char  *kept_path  = c->path;
-    time_t kept_mtime = c->mtime;
-    c->path  = NULL;
-    c->mtime = 0;
-    config_free(c);
-    config_defaults(c);
-    c->path  = kept_path;
-    c->mtime = kept_mtime;
-
     parse_config(L, c);
-    finalize_config(c);
-
     lua_close(L);
-    return 0;
+
+    finalize_config(c);
+    return 1;
 }
 
 static int
