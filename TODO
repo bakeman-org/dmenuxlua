@@ -1,5 +1,0 @@
-when I enable pet the dmenu itself animation is bad kind of slow sometimes
-when I disable the pet, it run dmenu animation fine, what the hell is pet doing, fucking slow
-the animation state is not fully load when it comes to pet enabled, which means the dmenu itself animation 
-is not complete load, but when I type something into dmenu, it load complete finally, this means
-the not completed load state cause some sort of black corner is sucks, I need to fix this

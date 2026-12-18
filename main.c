@@ -581,9 +581,8 @@ pet_free_xpm_data(char **data)
 {
     if (!data) return;
     for (int i = 0; data[i]; i++) free(data[i]);
-    XpmFree(data);
+    free(data);
 }
-
 /* 直接放大 XPM 的行/列，避免 XImage 缩放带来的格式问题 */
 static char **
 pet_scale_xpm_data(char **data, int scale)
@@ -635,27 +634,54 @@ pet_load_frames(const char *path)
             break;
         }
 
-        /* 按 XPM 颜色键重新着色（w=身体, #=轮廓, p=点缀） */
-        char *repl_lines[8] = {0};
-        int nrepl = 0;
-        for (int line = 1; data[line]; line++) {
-            char key[64], val[128];
-            if (sscanf(data[line], "%63s c %127s", key, val) != 2) break;
-            const char *repl = pet_color_for_key(key);
-            if (!repl) continue;
-            char recolored[256];
-            snprintf(recolored, sizeof recolored, "%s c %s", key, repl);
-            /* data 的行指针指向 libXpm 的整块缓冲区，不能直接 free */
-            char *nl = strdup(recolored);
-            data[line] = nl;
-            if (nrepl < 8) repl_lines[nrepl++] = nl;
+        /* 解析头部：header + nc 颜色行 + h 像素行 */
+        int w, h, nc, cpp;
+        if (sscanf(data[0], "%d %d %d %d", &w, &h, &nc, &cpp) != 4 ||
+            w <= 0 || h <= 0 || nc < 0 || cpp <= 0) {
+            XpmFree(data);
+            fprintf(stderr, "pet: 无效 XPM 头部 %s\n", full);
+            break;
         }
+        int nlines = 1 + nc + h;
+
+        /* 构建完全自有的副本（每行单独分配），同时按颜色键重着色 */
+        char **owned = calloc((size_t)nlines + 1, sizeof(*owned));
+        if (!owned) { XpmFree(data); break; }
+        int ok = 1;
+        for (int j = 0; j < nlines && ok; j++) {
+            if (j == 0 || j > nc) {
+                /* 头部行 / 像素行：原样复制 */
+                owned[j] = strdup(data[j]);
+            } else {
+                /* 颜色行：尝试按 key 替换颜色 */
+                char key[64], val[128];
+                if (sscanf(data[j], "%63s c %127s", key, val) == 2) {
+                    const char *repl = pet_color_for_key(key);
+                    if (repl) {
+                        char buf[256];
+                        snprintf(buf, sizeof buf, "%s c %s", key, repl);
+                        owned[j] = strdup(buf);
+                    } else {
+                        owned[j] = strdup(data[j]);
+                    }
+                } else {
+                    owned[j] = strdup(data[j]);
+                }
+            }
+            if (!owned[j]) ok = 0;
+        }
+        XpmFree(data);   /* libXpm 的缓冲区立即释放，不再触碰 */
+        if (!ok) {
+            pet_free_xpm_data(owned);
+            fprintf(stderr, "pet: 内存不足 %s\n", full);
+            break;
+        }
+        data = owned;
 
         char **use = data;
         if (cfg.pet_scale > 1) {
             use = pet_scale_xpm_data(data, cfg.pet_scale);
-            XpmFree(data);
-            for (int j = 0; j < nrepl; j++) free(repl_lines[j]);
+            pet_free_xpm_data(data);
             if (!use) { fprintf(stderr, "pet: 无法缩放 %s\n", full); break; }
         }
 
@@ -663,12 +689,7 @@ pet_load_frames(const char *path)
         XpmAttributes attrs;
         memset(&attrs, 0, sizeof attrs);
         int rc = XpmCreatePixmapFromData(dpy, root, use, &px, &mask, &attrs);
-        if (use == data) {
-            XpmFree(data);
-            for (int j = 0; j < nrepl; j++) free(repl_lines[j]);
-        } else {
-            pet_free_xpm_data(use);
-        }
+        pet_free_xpm_data(use);
         if (rc != XpmSuccess || px == None) {
             fprintf(stderr, "pet: 无法解析 %s\n", full);
             if (px != None) XFreePixmap(dpy, px);
@@ -979,16 +1000,6 @@ blit_animated(double opacity, double scale, double dx, double dy)
     if (scale < 0.01) scale = 0.01;
 
     if (xrender_ok && xr_format) {
-        /* XRender 变换：src = M * dst
-         *   src.x = inv * dst.x + tx
-         *   src.y = inv * dst.y + ty
-         * 其中 inv = 1/scale
-         *      tx  = cx * (1 - inv) + dx * inv
-         *      ty  = cy * (1 - inv) + dy * inv
-         * 含义：
-         *    dx > 0 → 内容在目标位置被推向左边（视觉上从右侧进入）
-         *    dy > 0 → 内容被推向上方（视觉上从下方进入）
-         */
         double cx = mw / 2.0, cy = mh / 2.0;
         double inv = 1.0 / scale;
         double tx  = cx * (1.0 - inv) + dx * inv;
@@ -1004,6 +1015,12 @@ blit_animated(double opacity, double scale, double dx, double dy)
         }};
         XRenderSetPictureTransform(dpy, src, &xform);
         XRenderSetPictureFilter(dpy, src, FilterBilinear, NULL, 0);
+
+        /* 设置 RepeatPad：越界采样用边缘像素（底色），避免黑角 */
+        XRenderPictureAttributes pa;
+        pa.repeat = RepeatPad;
+        XRenderChangePicture(dpy, src, CPRepeat, &pa);
+
         XRenderComposite(dpy, PictOpSrc, src, None, dst,
                          0, 0, 0, 0, 0, 0, mw, mh);
 
@@ -1013,7 +1030,6 @@ blit_animated(double opacity, double scale, double dx, double dy)
         /* 无 XRender：忽略缩放，只做 (dx, dy) 整数位移 */
         int idx = (int)dx, idy = (int)dy;
 
-        /* 用底色清屏（位移后会露出边缘） */
         XSetForeground(dpy, drw->gc, scheme[SchemeNorm][ColBg].pixel);
         XFillRectangle(dpy, win, drw->gc, 0, 0, mw, mh);
 
@@ -2077,6 +2093,9 @@ reapply_config(void)
 /* =============================================================================
  *  事件循环
  * ============================================================================= */
+/* =============================================================================
+ *  事件循环
+ * ============================================================================= */
 static void
 run(void)
 {
@@ -2084,7 +2103,12 @@ run(void)
     int xfd = ConnectionNumber(dpy);
 
     while (1) {
-        if (pet_pending) {
+        /* 宠物延后到进入动画结束之后再加载：
+         * pet_init() 会做文件 I/O 和 pixmap 创建，会冻结事件循环，
+         * 若在动画播放期间调用，anim_tick() 无法推进，动画会“卡在
+         * 起始帧/不完整帧”。等动画跑完再加载，宠物出现延迟仅
+         * 一个动画时长（~120ms），视觉上不可察觉。 */
+        if (pet_pending && !anim.active) {
             pet_pending = 0;
             pet_init();
         }
