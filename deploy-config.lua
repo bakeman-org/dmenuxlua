@@ -171,7 +171,7 @@ return {
         side     = "left",
         gap      = 0,
         scale    = 10,
-        bob      = 10,
+        float    = 10,   -- was "bob" — vertical wobble amplitude in pixels
         frame_ms = 300,
         body     = "#0ac1d5",
         outline  = "#273790",

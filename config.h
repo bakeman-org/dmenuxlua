@@ -151,7 +151,7 @@ typedef struct {
     char   *pet_outline;   /* XPM 键 # 的颜色 */
     char   *pet_accent;    /* XPM 键 p 的颜色 */
     int     pet_scale;     /* 整数倍最近邻缩放 */
-    int     pet_bob;       /* 上下漂浮幅度（像素，0 = 关闭） */
+    int     pet_float;     /* 上下漂浮幅度（像素，0 = 关闭）—— 旧名 pet_bob */
     PetSide pet_side;
     int     pet_gap;
     int     pet_frame_ms;
@@ -255,7 +255,7 @@ config_defaults(Config *c)
     c->pet_outline  = xstrdup_("#282a36");
     c->pet_accent   = xstrdup_("#bd93f9");
     c->pet_scale    = 1;
-    c->pet_bob      = 4;
+    c->pet_float    = 4;      /* 旧名 pet_bob */
     c->pet_side     = PET_RIGHT;
     c->pet_gap      = 0;
     c->pet_frame_ms = 300;
@@ -616,7 +616,7 @@ parse_pet(lua_State *L, Config *c)
         if (accent) { replace_str_(&c->pet_accent, accent); free(accent); }
         c->pet_scale = get_int_(L, -1, "scale", c->pet_scale);
         if (c->pet_scale < 1) c->pet_scale = 1;
-        c->pet_bob = get_int_(L, -1, "bob", c->pet_bob);
+        c->pet_float = get_int_(L, -1, "float", c->pet_float);
         char *side = get_str_alloc_(L, -1, "side");
         if (side) {
             if      (!strcasecmp(side, "left"))   c->pet_side = PET_LEFT;

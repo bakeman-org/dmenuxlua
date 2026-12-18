@@ -1,21 +1,6 @@
 // filename: main.c
 // =============================================================================
 //  dmenux — 类 Android Material Design 3 动画的 dmenu 扩展
-//
-//  动画系统说明（Material Design 3 动作规范）
-//  ─────────────────────────────────────────────
-//  进入 (Enter) — "Emphasized decelerate" 缓动：
-//      · 不透明度 opacity_min → 1
-//      · 从 enter_from 指定的方向滑入
-//      · 缩放 enter_scale → 1.0
-//  退出 (Exit) — "Emphasized accelerate" 缓动：
-//      · 不透明度 1 → opacity_min
-//      · 向 exit_to 指定的方向滑出
-//      · 缩放 1.0 → exit_scale
-//
-//  缩放通过 XRender 的 XRenderSetPictureTransform 实现；若无 XRender
-//  支持则自动退化为纯淡入淡出 + 位移（XCopyArea）。
-//  进入动画由事件循环驱动（非阻塞）；退出动画为阻塞式。
 // =============================================================================
 
 #include <stddef.h>
@@ -50,7 +35,6 @@
 
 #include "config.h"
 
-/* VERSION 文件内容由 Makefile 在编译期烘焙进来 */
 #ifndef DMENU_VERSION
 #define DMENU_VERSION "unknown"
 #endif
@@ -465,7 +449,7 @@ drw_map(Drw *drw, Window win, int x, int y, unsigned int w, unsigned int h)
 {
     if (!drw) return;
     XCopyArea(drw->dpy, drw->drawable, win, drw->gc, x, y, w, h, x, y);
-    XFlush(drw->dpy);   /* 只下发请求，不等服务器往返 */
+    XFlush(drw->dpy);
 }
 
 static unsigned int
@@ -563,8 +547,6 @@ static double now_sec(void);
 
 /* =============================================================================
  *  内置宠物窗口
- *  加载预绘制的 XPM 帧（单个文件或 0.xpm / 1.xpm / ... 目录），创建一个
- *  override-redirect 小窗口贴在 dmenu 窗口侧面，dmenu 移动/缩放时跟着走。
  * ============================================================================= */
 static const char *
 pet_color_for_key(const char *key)
@@ -575,7 +557,6 @@ pet_color_for_key(const char *key)
     return NULL;
 }
 
-/* 我们自己构造的 data 每行都是单独分配的 */
 static void
 pet_free_xpm_data(char **data)
 {
@@ -583,28 +564,42 @@ pet_free_xpm_data(char **data)
     for (int i = 0; data[i]; i++) free(data[i]);
     free(data);
 }
-/* 直接放大 XPM 的行/列，避免 XImage 缩放带来的格式问题 */
+
+/* 直接放大 XPM 的行/列，避免 XImage 缩放带来的格式问题。
+ * 正确支持 cpp > 1（每像素多个字符）的 XPM。 */
 static char **
 pet_scale_xpm_data(char **data, int scale)
 {
     int w, h, nc, cpp;
-    if (sscanf(data[0], "%d %d %d %d", &w, &h, &nc, &cpp) != 4 || w <= 0 || h <= 0)
+    if (sscanf(data[0], "%d %d %d %d", &w, &h, &nc, &cpp) != 4 ||
+        w <= 0 || h <= 0 || cpp <= 0)
         return NULL;
 
     int nw = w * scale, nh = h * scale;
+    int dst_row_chars = nw * cpp;
     int nlines = 1 + nc + nh;
+
     char **out = calloc((size_t)nlines + 1, sizeof(*out));
     if (!out) return NULL;
 
     out[0] = malloc(64);
+    if (!out[0]) { free(out); return NULL; }
     snprintf(out[0], 64, "%d %d %d %d", nw, nh, nc, cpp);
-    for (int i = 1; i <= nc; i++) out[i] = strdup(data[i]);
+
+    for (int i = 1; i <= nc; i++) {
+        out[i] = strdup(data[i]);
+        if (!out[i]) { pet_free_xpm_data(out); return NULL; }
+    }
+
     for (int y = 0; y < nh; y++) {
         const char *src = data[1 + nc + y / scale];
-        char *row = malloc((size_t)nw + 1);
+        char *row = malloc((size_t)dst_row_chars + 1);
         if (!row) { pet_free_xpm_data(out); return NULL; }
-        for (int x = 0; x < nw; x++) row[x] = src[x / scale];
-        row[nw] = '\0';
+        for (int x = 0; x < nw; x++) {
+            for (int c = 0; c < cpp; c++)
+                row[x * cpp + c] = src[(x / scale) * cpp + c];
+        }
+        row[dst_row_chars] = '\0';
         out[1 + nc + y] = row;
     }
     return out;
@@ -618,6 +613,11 @@ pet_load_frames(const char *path)
     struct stat st;
     int is_dir = (stat(path, &st) == 0 && S_ISDIR(st.st_mode));
 
+    if (is_dir)
+        fprintf(stderr, "pet: 扫描目录 %s (期望 0.xpm, 1.xpm, ...)\n", path);
+    else
+        fprintf(stderr, "pet: 单文件 %s\n", path);
+
     char full[512];
     for (int i = 0; i < (is_dir ? 256 : 1); i++) {
         if (is_dir) snprintf(full, sizeof full, "%s/%d.xpm", path, i);
@@ -630,30 +630,26 @@ pet_load_frames(const char *path)
 
         char **data = NULL;
         if (XpmReadFileToData(full, &data) != XpmSuccess || !data) {
-            fprintf(stderr, "pet: 无法加载 %s\n", full);
-            break;
+            fprintf(stderr, "pet: 跳过 %s（XpmReadFileToData 失败）\n", full);
+            continue;
         }
 
-        /* 解析头部：header + nc 颜色行 + h 像素行 */
         int w, h, nc, cpp;
         if (sscanf(data[0], "%d %d %d %d", &w, &h, &nc, &cpp) != 4 ||
             w <= 0 || h <= 0 || nc < 0 || cpp <= 0) {
             XpmFree(data);
-            fprintf(stderr, "pet: 无效 XPM 头部 %s\n", full);
-            break;
+            fprintf(stderr, "pet: 跳过 %s（无效 XPM 头部）\n", full);
+            continue;
         }
         int nlines = 1 + nc + h;
 
-        /* 构建完全自有的副本（每行单独分配），同时按颜色键重着色 */
         char **owned = calloc((size_t)nlines + 1, sizeof(*owned));
         if (!owned) { XpmFree(data); break; }
         int ok = 1;
         for (int j = 0; j < nlines && ok; j++) {
             if (j == 0 || j > nc) {
-                /* 头部行 / 像素行：原样复制 */
                 owned[j] = strdup(data[j]);
             } else {
-                /* 颜色行：尝试按 key 替换颜色 */
                 char key[64], val[128];
                 if (sscanf(data[j], "%63s c %127s", key, val) == 2) {
                     const char *repl = pet_color_for_key(key);
@@ -670,11 +666,11 @@ pet_load_frames(const char *path)
             }
             if (!owned[j]) ok = 0;
         }
-        XpmFree(data);   /* libXpm 的缓冲区立即释放，不再触碰 */
+        XpmFree(data);
         if (!ok) {
             pet_free_xpm_data(owned);
-            fprintf(stderr, "pet: 内存不足 %s\n", full);
-            break;
+            fprintf(stderr, "pet: 跳过 %s（内存不足）\n", full);
+            continue;
         }
         data = owned;
 
@@ -682,7 +678,10 @@ pet_load_frames(const char *path)
         if (cfg.pet_scale > 1) {
             use = pet_scale_xpm_data(data, cfg.pet_scale);
             pet_free_xpm_data(data);
-            if (!use) { fprintf(stderr, "pet: 无法缩放 %s\n", full); break; }
+            if (!use) {
+                fprintf(stderr, "pet: 跳过 %s（缩放失败）\n", full);
+                continue;
+            }
         }
 
         Pixmap px = None, mask = None;
@@ -691,9 +690,10 @@ pet_load_frames(const char *path)
         int rc = XpmCreatePixmapFromData(dpy, root, use, &px, &mask, &attrs);
         pet_free_xpm_data(use);
         if (rc != XpmSuccess || px == None) {
-            fprintf(stderr, "pet: 无法解析 %s\n", full);
+            fprintf(stderr, "pet: 跳过 %s（XpmCreatePixmapFromData 失败: %d）\n",
+                    full, rc);
             if (px != None) XFreePixmap(dpy, px);
-            break;
+            continue;
         }
 
         Pixmap *p = realloc(pet_pixmaps, (pet_nframes + 1) * sizeof(*p));
@@ -706,6 +706,9 @@ pet_load_frames(const char *path)
 
         if (!is_dir) break;
     }
+
+    fprintf(stderr, "pet: 共加载 %d 帧（%s）\n",
+            pet_nframes, path ? path : "(null)");
 }
 
 static void
@@ -731,6 +734,7 @@ pet_set_frame(int idx)
         XShapeCombineMask(dpy, pet_win, ShapeBounding, 0, 0,
                           pet_masks[idx], ShapeSet);
     XClearWindow(dpy, pet_win);
+    XFlush(dpy);
 }
 
 static void
@@ -764,8 +768,8 @@ pet_snap(void)
         ny = py + ((int)wh - (int)pet_h) / 2;
         break;
     }
-    if (cfg.pet_bob > 0)
-        ny += (int)(sin(now_sec() * 3.0) * cfg.pet_bob);
+    if (cfg.pet_float > 0)
+        ny += (int)(sin(now_sec() * 3.0) * cfg.pet_float);
     if (nx < 0) nx = 0;
     if (ny < 0) ny = 0;
     if (nx + (int)pet_w > DisplayWidth(dpy, screen))
@@ -834,7 +838,7 @@ pet_destroy(void)
 static int
 pet_next_timeout_us(void)
 {
-    if (pet_win == None || (pet_nframes < 2 && cfg.pet_bob <= 0)) return -1;
+    if (pet_win == None || (pet_nframes < 2 && cfg.pet_float <= 0)) return -1;
     double remain = 50.0 - (now_sec() * 1000.0 - pet_last_tick_ms);
     if (remain < 0) remain = 0;
     return (int)(remain * 1000);
@@ -855,13 +859,12 @@ pet_tick(void)
         pet_last_ms += steps * cfg.pet_frame_ms;
         pet_set_frame(pet_frame + steps);
     }
-    if (cfg.pet_bob > 0) pet_snap();
+    if (cfg.pet_float > 0) pet_snap();
 }
 
 /* =============================================================================
- *  动画引擎（Material Design 3 规范 + 方向性滑入 / 滑出）
+ *  动画引擎
  * ============================================================================= */
-
 typedef struct {
     int    active;
     int    is_exit;
@@ -870,15 +873,14 @@ typedef struct {
 
     double op_from, op_to;
     double sc_from, sc_to;
-    double dx_from, dx_to;    /* 水平位移（dx > 0 = 内容在起始时被推到左边） */
-    double dy_from, dy_to;    /* 纵向位移（dy > 0 = 内容在起始时被推到上边） */
+    double dx_from, dx_to;
+    double dy_from, dy_to;
 
     EasingCurve easing;
 } Animation;
 
 static Animation anim = {0};
 
-/* 单调时钟（秒，浮点） */
 static double
 now_sec(void)
 {
@@ -887,7 +889,6 @@ now_sec(void)
     return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
-/* 三次贝塞尔 */
 static double
 bezier_axis(double t, double a1, double a2)
 {
@@ -933,27 +934,16 @@ apply_easing(EasingCurve e, double x)
     return x;
 }
 
-/* 把方向枚举转换为 (sx, sy) 符号向量。
- *
- *  约定（配合 blit_animated 中的变换）：
- *      dx > 0  → 内容在起始位置被推向左边（视觉上从右侧进入）
- *      dx < 0  → 内容被推向右边（视觉上从左侧进入）
- *      dy > 0  → 内容被推向上方（视觉上从下方进入）
- *      dy < 0  → 内容被推向下方（视觉上从上方进入）
- *
- *  例如 enter_from = "left"（从左侧进入）→ sx < 0 → 起始时内容被推到右边
- *  （屏幕右边），然后向左滑到中央。
- */
 static void
 direction_to_sign(Direction d, double *sx, double *sy)
 {
-    const double R = 0.7071067811865476; /* 1/sqrt(2)，对角线单位化 */
+    const double R = 0.7071067811865476;
     switch (d) {
     case DIR_CENTER:       *sx =  0;    *sy =  0;    break;
-    case DIR_TOP:          *sx =  0;    *sy = -1;    break; /* 从上方 → 起始被推到下方 */
-    case DIR_BOTTOM:       *sx =  0;    *sy =  1;    break; /* 从下方 → 起始被推到上方 */
-    case DIR_LEFT:         *sx = -1;    *sy =  0;    break; /* 从左侧 → 起始被推到右侧 */
-    case DIR_RIGHT:        *sx =  1;    *sy =  0;    break; /* 从右侧 → 起始被推到左侧 */
+    case DIR_TOP:          *sx =  0;    *sy = -1;    break;
+    case DIR_BOTTOM:       *sx =  0;    *sy =  1;    break;
+    case DIR_LEFT:         *sx = -1;    *sy =  0;    break;
+    case DIR_RIGHT:        *sx =  1;    *sy =  0;    break;
     case DIR_TOP_LEFT:     *sx = -R;    *sy = -R;    break;
     case DIR_TOP_RIGHT:    *sx =  R;    *sy = -R;    break;
     case DIR_BOTTOM_LEFT:  *sx = -R;    *sy =  R;    break;
@@ -962,7 +952,6 @@ direction_to_sign(Direction d, double *sx, double *sy)
     }
 }
 
-/* 由 anchor 推导默认方向 */
 static Direction
 auto_direction_from_anchor(void)
 {
@@ -980,7 +969,6 @@ auto_direction_from_anchor(void)
     return DIR_CENTER;
 }
 
-/* 设置窗口不透明度（_NET_WM_WINDOW_OPACITY） */
 static void
 set_opacity(double alpha)
 {
@@ -991,8 +979,6 @@ set_opacity(double alpha)
                     PropModeReplace, (unsigned char *)&op, 1);
 }
 
-/* 把 pixmap 内容以给定 不透明度 / 缩放 / 水平位移 / 纵向位移 输出到窗口。
- * 若无 XRender 支持，则自动降级为纯淡入淡出 + 位移（XCopyArea）。 */
 static void
 blit_animated(double opacity, double scale, double dx, double dy)
 {
@@ -1016,7 +1002,6 @@ blit_animated(double opacity, double scale, double dx, double dy)
         XRenderSetPictureTransform(dpy, src, &xform);
         XRenderSetPictureFilter(dpy, src, FilterBilinear, NULL, 0);
 
-        /* 设置 RepeatPad：越界采样用边缘像素（底色），避免黑角 */
         XRenderPictureAttributes pa;
         pa.repeat = RepeatPad;
         XRenderChangePicture(dpy, src, CPRepeat, &pa);
@@ -1027,7 +1012,6 @@ blit_animated(double opacity, double scale, double dx, double dy)
         XRenderFreePicture(dpy, src);
         XRenderFreePicture(dpy, dst);
     } else {
-        /* 无 XRender：忽略缩放，只做 (dx, dy) 整数位移 */
         int idx = (int)dx, idy = (int)dy;
 
         XSetForeground(dpy, drw->gc, scheme[SchemeNorm][ColBg].pixel);
@@ -1062,7 +1046,6 @@ anim_get_state(double t, double *op, double *sc, double *dx, double *dy)
     *dy = anim.dy_from + (anim.dy_to - anim.dy_from) * e;
 }
 
-/* 启动动画：is_exit = 0 进入，1 退出 */
 static void
 anim_start(int is_exit)
 {
@@ -1352,7 +1335,7 @@ drawitem(struct item *item, int x, int y, int w)
 }
 
 /* =============================================================================
- *  输入框：水平滚动 + 选区 + 光标
+ *  输入框
  * ============================================================================= */
 static void
 scroll_to_cursor(unsigned int avail)
@@ -1396,7 +1379,6 @@ draw_input(int ax, int aw)
     if (input_scroll > n) input_scroll = 0;
     while (input_scroll < n && (text[input_scroll] & 0xc0) == 0x80) input_scroll++;
 
-    /* 空输入时显示占位符 */
     if (n == 0 && cfg.placeholder_text && *cfg.placeholder_text) {
         if (cfg.col_placeholder) {
             Clr ph[2];
@@ -1528,7 +1510,6 @@ drawmenu(void)
         }
     }
 
-    /* 若动画正在运行，只更新 pixmap，让动画引擎负责最终合成 */
     if (anim.active) {
         return;
     }
@@ -1856,7 +1837,6 @@ keypress(XKeyEvent *ev)
     }
 draw:
     drawmenu();
-    /* 若动画运行，同步刷新最后一帧 */
     if (anim.active) {
         double t = (now_sec() - anim.start_sec) / anim.duration_sec;
         if (t < 0) t = 0;
@@ -2093,9 +2073,6 @@ reapply_config(void)
 /* =============================================================================
  *  事件循环
  * ============================================================================= */
-/* =============================================================================
- *  事件循环
- * ============================================================================= */
 static void
 run(void)
 {
@@ -2103,11 +2080,6 @@ run(void)
     int xfd = ConnectionNumber(dpy);
 
     while (1) {
-        /* 宠物延后到进入动画结束之后再加载：
-         * pet_init() 会做文件 I/O 和 pixmap 创建，会冻结事件循环，
-         * 若在动画播放期间调用，anim_tick() 无法推进，动画会“卡在
-         * 起始帧/不完整帧”。等动画跑完再加载，宠物出现延迟仅
-         * 一个动画时长（~120ms），视觉上不可察觉。 */
         if (pet_pending && !anim.active) {
             pet_pending = 0;
             pet_init();
@@ -2120,7 +2092,6 @@ run(void)
                 if (ev.xdestroywindow.window != win) break;
                 cleanup(1);
             case ConfigureNotify:
-                /* dmenu 窗口被移动/缩放时宠物继续贴在边上 */
                 if (ev.xconfigure.window == win) pet_snap();
                 break;
             case Expose:
@@ -2224,7 +2195,7 @@ run(void)
 
         int anim_us = anim_next_timeout_us();
         int pet_us  = pet_next_timeout_us();
-        int timeout_us = 250000;   /* 250ms：配置文件热重载轮询 */
+        int timeout_us = 250000;
         if (anim.active && (anim_us < 0 || anim_us < timeout_us))
             timeout_us = anim_us;
         if (pet_us >= 0 && pet_us < timeout_us)
@@ -2283,7 +2254,6 @@ setup(void)
                         CWOverrideRedirect | CWBackPixel | CWEventMask, &swa);
     XSetClassHint(dpy, win, &ch);
 
-    /* 检测 XRender（缩放动画用） */
     xrender_ok = XRenderQueryExtension(dpy, &xrender_event_base, &xrender_error_base);
     if (xrender_ok) {
         xr_format = XRenderFindVisualFormat(dpy, DefaultVisual(dpy, screen));
@@ -2300,7 +2270,6 @@ setup(void)
     XMapRaised(dpy, win);
     if (xic) XSetICFocus(xic);
 
-    /* 宠物素材延后到主窗口进入事件循环后加载，减少启动等待 */
     pet_pending = 1;
 
     if (embed) {
@@ -2318,7 +2287,6 @@ setup(void)
     drw_resize(drw, mw, mh);
     drawmenu();
 
-    /* 启动进入动画（非阻塞，事件循环推进） */
     if (cfg.animation) anim_start(0);
     else               blit_animated(1.0, 1.0, 0.0, 0.0);
 }
@@ -2379,7 +2347,6 @@ main(int argc, char *argv[])
     const char *cli_cfgpath = NULL;
     int fast = 0;
 
-    /* 第一遍：先处理不依赖配置的选项 */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-v") || !strcmp(argv[i], "--version")) {
             printf("dmenux-%s\n", DMENU_VERSION);
@@ -2402,7 +2369,6 @@ main(int argc, char *argv[])
         if (cfg.mtime == 0) cfg.mtime = st.st_mtime;
     }
 
-    /* 第二遍：其余选项覆盖配置 */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-cfg") || !strcmp(argv[i], "--config")) { i++; continue; }
         if      (!strcmp(argv[i], "-b"))  cli_topbar = 0;
