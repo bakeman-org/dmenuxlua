@@ -1,3 +1,4 @@
+MAKEFLAGS += -B
 VERSION := $(shell cat VERSION 2>/dev/null)
 # Prefer lua5.4; fall back to the generic lua.pc (e.g. lua5.5) when unavailable.
 LUA_PKG ?= $(shell pkg-config --exists lua5.4 && echo lua5.4 || echo lua)

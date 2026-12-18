@@ -86,10 +86,33 @@ return {
             outline                     = "#1f2335",
             out                         = "#9ece6a",
         },
+    	gruber_darker_tsoding = {
+            background                  = "#181818",
+            foreground                  = "#e4e4ef",
+
+            input                       = "#e4e4ef",
+            input_background            = "#00000000",
+
+            prompt                      = "#c9ab25",
+            prompt_background           = "#00000000",
+
+            placeholder                 = "#818181",
+
+            selection                   = "#181818",
+            selection_background        = "#c9ab25",
+
+            alternate_result            = "#96a6c8",
+            alternate_result_background = "#282828",
+
+            border                      = "#c9ab25",
+            outline                     = "#282828",
+
+            out                         = "#73c936",
+        },
     },
 
     -- Pick one of the themes above
-    theme = "gruvbox",
+    theme = "gruber_darker_tsoding",
 
     -- ============================================================
     -- Behavior / Font / Window / Layout / Prompt / Cursor — unchanged
