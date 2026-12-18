@@ -1,0 +1,2 @@
+#!/bin/sh
+dmenu_path | dmenu -cfg ~/.config/dmenu/config.lua "$@" | ${SHELL:-"/bin/sh"} &
